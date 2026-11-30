@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+MESSAGE_PAGE_SIZE = 200
+
+
 class WebStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -30,8 +33,9 @@ class WebStore:
                     role TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS messages_conversation
-                    ON messages(conversation_id, created_at);
+                CREATE INDEX IF NOT EXISTS messages_by_conversation
+                    ON messages(conversation_id);
+                DROP INDEX IF EXISTS messages_conversation;
                 CREATE TABLE IF NOT EXISTS attachments (
                     attachment_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
                     name TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL
@@ -106,6 +110,18 @@ class WebStore:
             "updated_at": row["updated_at"],
         }
 
+    def conversation_titles(self, conversation_ids: list[str]) -> dict[str, str]:
+        if not conversation_ids:
+            return {}
+        placeholders = ",".join("?" for _ in conversation_ids)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT conversation_id, title FROM conversations "
+                f"WHERE conversation_id IN ({placeholders})",
+                conversation_ids,
+            )
+            return {row["conversation_id"]: row["title"] for row in rows}
+
     def add_message(
         self, conversation_id: str, role: str, content: str, status: str = "done"
     ) -> str:
@@ -163,22 +179,36 @@ class WebStore:
             )
         return cursor.rowcount
 
-    def messages(self, conversation_id: str, limit: int = 200) -> list[dict[str, str]]:
+    def _message_rows(
+        self, conversation_id: str, limit: int, before: str | None = None
+    ) -> list[sqlite3.Row]:
+        query = (
+            "SELECT message_id AS id, role, content, status, created_at "
+            "FROM messages WHERE conversation_id = ?"
+        )
+        parameters = [conversation_id]
+        if before is not None:
+            query += (
+                " AND rowid < (SELECT rowid FROM messages "
+                "WHERE message_id = ? AND conversation_id = ?)"
+            )
+            parameters.extend((before, conversation_id))
         with self._connect() as db:
-            rows = db.execute(
-                "SELECT * FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT ?",
-                (conversation_id, limit),
+            return db.execute(
+                query + " ORDER BY rowid DESC LIMIT ?",
+                (*parameters, limit),
             ).fetchall()
-        return [
-            {
-                "id": row["message_id"],
-                "role": row["role"],
-                "content": row["content"],
-                "status": row["status"],
-                "created_at": row["created_at"],
-            }
-            for row in reversed(rows)
-        ]
+
+    def messages(self, conversation_id: str, limit: int = MESSAGE_PAGE_SIZE) -> list[dict[str, str]]:
+        return [dict(row) for row in reversed(self._message_rows(conversation_id, limit))]
+
+    def message_page(self, conversation_id: str, *, before: str | None = None) -> dict[str, object]:
+        rows = self._message_rows(conversation_id, MESSAGE_PAGE_SIZE + 1, before)
+        messages = [dict(row) for row in reversed(rows[:MESSAGE_PAGE_SIZE])]
+        return {
+            "messages": messages,
+            "older_messages_before": messages[0]["id"] if len(rows) > MESSAGE_PAGE_SIZE else None,
+        }
 
     def add_attachment(self, conversation_id: str, name: str, path: Path) -> str:
         attachment_id = uuid.uuid4().hex

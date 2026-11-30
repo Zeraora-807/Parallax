@@ -1,16 +1,18 @@
 import { $, api, node, notify, RequestOwner } from "./api.js";
-import { emptyView, renderMessages, renderContext, applyTheme } from "./ui.js";
+import { emptyView, renderMessages, prependMessages, renderContext, applyTheme } from "./ui.js";
 import { setupSettings } from "./settings.js";
 
 let state = { conversations: [], settings: {}, skills: [], agents: [], memories: [] };
 let current = null;
 let conversation = null;
 let poll = null;
+let historyRequest = null;
 let submitting = false;
 let loading = false;
 const drafts = new Map();
 const owner = new RequestOwner();
 const stateOwner = new RequestOwner();
+const loadOlder = $("#load-older");
 
 function renderConversations() {
   $("#conversation-count").textContent = String(state.conversations.length).padStart(2, "0");
@@ -40,14 +42,27 @@ function updateControls() {
   const running = conversation?.messages.some(item => item.status === "running") || false;
   $("#send").disabled = submitting || loading || running;
   $("#attach-button").disabled = submitting || loading || running;
+  loadOlder.disabled = historyRequest !== null;
   $("#run-state").textContent = running ? "分析中" : loading ? "读取中" : "就绪";
   $("#run-state").classList.toggle("running", running);
 }
 function messagesChanged(previous, next) {
-  if (!previous || previous.length !== next.length) return true;
-  const before = previous.at(-1);
-  const after = next.at(-1);
-  return before?.id !== after?.id || before?.status !== after?.status || before?.content !== after?.content;
+  if (!previous || previous.messages.length !== next.messages.length ||
+      previous.older_messages_before !== next.older_messages_before) return true;
+  return next.messages.some((message, index) => {
+    const before = previous.messages[index];
+    return before !== message && (before.id !== message.id || before.status !== message.status ||
+      before.content !== message.content);
+  });
+}
+function keepOlderMessages(previous, latest) {
+  const overlap = previous?.messages.findIndex(message => message.id === latest.messages[0]?.id) ?? -1;
+  if (overlap <= 0) return latest;
+  return {
+    ...latest,
+    messages: [...previous.messages.slice(0, overlap), ...latest.messages],
+    older_messages_before: previous.older_messages_before,
+  };
 }
 function closeMenu() {
   $(".shell").classList.remove("menu-open");
@@ -59,10 +74,12 @@ async function openConversation(id) {
   const changed = current !== id;
   current = id;
   conversation = null;
+  historyRequest = null;
   loading = true;
   $("#message").value = drafts.get(id) || "";
   $("#chat-title").textContent = state.conversations.find(item => item.id === id)?.title || "读取中";
-  $("#messages").replaceChildren(node("p", "quiet", "正在读取对话…"));
+  loadOlder.hidden = true;
+  $("#message-list").replaceChildren(node("p", "quiet", "正在读取对话…"));
   $("#attachments").replaceChildren();
   renderConversations();
   updateControls();
@@ -75,10 +92,10 @@ async function fetchConversation(id, forceScroll = false) {
     const result = await api(`/api/conversations/${id}`);
     if (!owns() || current !== id) return;
     const previous = conversation;
-    conversation = result;
+    conversation = keepOlderMessages(previous, result);
     loading = false;
     $("#chat-title").textContent = result.title;
-    if (messagesChanged(previous?.messages, result.messages)) renderMessages(result, forceScroll);
+    if (messagesChanged(previous, conversation)) renderMessages(conversation, forceScroll);
     $("#attachments").replaceChildren(...result.attachments.map(item => node("span", "attachment", item.name)));
     $("#attachment-count").textContent = result.attachments.length
       ? `${result.attachments.length} 个附件 · 单文件上限 64 MiB` : "单文件上限 64 MiB";
@@ -100,8 +117,29 @@ async function fetchConversation(id, forceScroll = false) {
     throw error;
   }
 }
+loadOlder.onclick = async () => {
+  const cursor = conversation?.older_messages_before;
+  if (!cursor || historyRequest) return;
+  const request = Symbol();
+  historyRequest = request;
+  updateControls();
+  try {
+    const page = await api(`/api/conversations/${current}/messages?before=${cursor}`);
+    if (historyRequest !== request || conversation?.older_messages_before !== cursor) return;
+    conversation.messages = [...page.messages, ...conversation.messages];
+    conversation.older_messages_before = page.older_messages_before;
+    prependMessages(page);
+  } catch (error) {
+    if (historyRequest === request) notify(error.message);
+  } finally {
+    if (historyRequest === request) {
+      historyRequest = null;
+      updateControls();
+    }
+  }
+};
 const settings = setupSettings(() => state, refreshState);
-$("#messages").append(emptyView());
+$("#message-list").append(emptyView());
 $("#chat-search").oninput = renderConversations;
 $("#message").oninput = () => drafts.set(current, $("#message").value);
 $("#message").onkeydown = event => {

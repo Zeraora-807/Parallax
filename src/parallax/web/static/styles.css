@@ -55,6 +55,8 @@ textarea { resize:vertical; }
 .work-body { display:grid; grid-template-columns:minmax(0,1fr) 238px; min-height:0; }
 .conversation-pane { min-height:0; min-width:0; display:flex; flex-direction:column; }
 .messages { overflow:auto; flex:1; padding:32px clamp(24px,4vw,64px); }
+.history-controls { max-width:800px; margin:0 auto; text-align:center; }
+.history-controls button { margin-bottom:24px; }
 .empty { max-width:660px; margin:clamp(40px,11vh,130px) auto 30px; }
 .eyebrow { color:var(--accent); font-size:10px; letter-spacing:1.8px; display:block; }
 .empty h2 { font-size:clamp(28px,3vw,43px); font-weight:400; letter-spacing:-1.8px; line-height:1.35; margin:22px 0 16px; }
