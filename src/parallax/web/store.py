@@ -11,6 +11,8 @@ from pathlib import Path
 
 
 class WebStore:
+    _CONVERSATION_LIST_LIMIT = 200
+
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,9 +87,28 @@ class WebStore:
     def list_conversations(self) -> list[dict[str, object]]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM conversations ORDER BY updated_at DESC LIMIT 200"
+                "SELECT * FROM conversations ORDER BY updated_at DESC LIMIT ?",
+                (self._CONVERSATION_LIST_LIMIT,),
             ).fetchall()
         return [self._conversation(row) for row in rows]
+
+    def search_conversations(self, query: str) -> dict[str, object]:
+        with self._connect() as db:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            rows = db.execute(
+                """
+                SELECT * FROM conversations
+                WHERE instr(casefold(title), ?) > 0
+                ORDER BY updated_at DESC LIMIT ?
+                """,
+                (query.casefold(), self._CONVERSATION_LIST_LIMIT + 1),
+            ).fetchall()
+        return {
+            "conversations": [
+                self._conversation(row) for row in rows[: self._CONVERSATION_LIST_LIMIT]
+            ],
+            "has_more": len(rows) > self._CONVERSATION_LIST_LIMIT,
+        }
 
     def conversation(self, conversation_id: str) -> dict[str, object] | None:
         with self._connect() as db:

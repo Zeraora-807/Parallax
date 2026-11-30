@@ -273,7 +273,8 @@ def make_handler(application: WebApplication):
                 self._error(error)
 
         def _get(self):
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
             if path == "/api/state":
                 return self._json(
                     {
@@ -292,6 +293,11 @@ def make_handler(application: WebApplication):
                 conversation["messages"] = application.store.messages(match.group(1))
                 conversation["attachments"] = application.store.attachments(match.group(1))
                 return self._json(conversation)
+            if path == "/api/conversations":
+                query = parse_qs(url.query).get("q", [""])[0].strip()
+                if len(query) > 512:
+                    raise ValueError("搜索关键词最多 512 字")
+                return self._json(application.store.search_conversations(query))
             target = "index.html" if path in {"/", "/index.html"} else path.removeprefix("/")
             if target not in {
                 "index.html",

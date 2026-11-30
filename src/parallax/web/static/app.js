@@ -12,10 +12,19 @@ const drafts = new Map();
 const owner = new RequestOwner();
 const stateOwner = new RequestOwner();
 
-function renderConversations() {
-  $("#conversation-count").textContent = String(state.conversations.length).padStart(2, "0");
-  const query = $("#chat-search").value.trim().toLocaleLowerCase();
-  const entries = state.conversations.filter(item => item.title.toLocaleLowerCase().includes(query));
+const searchOwner = new RequestOwner();
+const searchInput = $("#chat-search");
+let searchTimer;
+let searchResult = null;
+
+function renderConversationList() {
+  const searching = Boolean(searchInput.value.trim());
+  const result = searching ? searchResult : null;
+  const entries = searching ? (result?.conversations ?? []) : state.conversations;
+  const pending = searching && !result;
+  const count = String(entries.length).padStart(2, "0");
+  $("#conversation-count").textContent = pending ? "…" : result?.failed ? "—"
+    : count + (result?.has_more ? "+" : "");
   const root = $("#conversations");
   root.replaceChildren();
   for (const [index, item] of entries.entries()) {
@@ -26,8 +35,39 @@ function renderConversations() {
     button.onclick = () => openConversation(item.id).catch(error => notify(error.message));
     root.append(button);
   }
-  if (!entries.length) root.append(node("p", "list-empty", query ? "没有匹配的对话" : "分析记录将保存在这里"));
+  if (result?.failed) {
+    const retry = node("button", "chat-link", "重试搜索");
+    retry.onclick = () => renderConversations();
+    root.append(retry);
+  } else if (!entries.length) {
+    const text = pending ? "正在搜索…" : searching ? "没有匹配的对话" : "分析记录将保存在这里";
+    root.append(node("p", "list-empty", text));
+  } else if (result?.has_more) {
+    root.append(node("p", "list-empty", "还有更多匹配，请缩小关键词范围。"));
+  }
 }
+function renderConversations(event) {
+  if (event?.isComposing) return;
+  const owns = searchOwner.next();
+  clearTimeout(searchTimer);
+  const query = searchInput.value.trim();
+  if (searchResult?.query !== query || searchResult?.failed) searchResult = null;
+  renderConversationList();
+  if (!query) return;
+  searchTimer = setTimeout(async () => {
+    try {
+      const result = await api(`/api/conversations?${new URLSearchParams({ q: query })}`);
+      if (!owns()) return;
+      searchResult = { ...result, query };
+    } catch (error) {
+      if (!owns()) return;
+      searchResult ??= { query, failed: true };
+      notify(error.message);
+    }
+    renderConversationList();
+  }, event ? 180 : 0);
+}
+searchInput.oncompositionend = renderConversations;
 async function refreshState() {
   const owns = stateOwner.next();
   const result = await api("/api/state");
@@ -64,7 +104,7 @@ async function openConversation(id) {
   $("#chat-title").textContent = state.conversations.find(item => item.id === id)?.title || "读取中";
   $("#messages").replaceChildren(node("p", "quiet", "正在读取对话…"));
   $("#attachments").replaceChildren();
-  renderConversations();
+  renderConversationList();
   updateControls();
   closeMenu();
   await fetchConversation(id, changed);
