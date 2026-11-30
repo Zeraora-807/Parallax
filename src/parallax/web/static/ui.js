@@ -67,5 +67,5 @@ export function renderContext(state, conversation) {
 export function applyTheme(theme) {
   const chosen = ["afterglow", "dark", "light"].includes(theme) ? theme : "afterglow";
   document.documentElement.dataset.theme = chosen;
-  localStorage.theme = chosen;
+  return chosen;
 }

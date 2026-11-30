@@ -4,6 +4,7 @@ import { applyTheme } from "./ui.js";
 export function setupSettings(getState, refresh) {
   const discovery = new RequestOwner();
   let detectedFor = "";
+  let savedTheme = "afterglow";
   const showStatus = (message, error = false) => {
     $("#model-status").textContent = message;
     $("#model-status").classList.toggle("error", error);
@@ -75,7 +76,8 @@ export function setupSettings(getState, refresh) {
     $("#model").value = settings.model || "";
     $("#multi-agent").checked = settings.multi_agent === "true";
     $("#max-agents").value = settings.max_agents || "4";
-    $("#theme").value = localStorage.theme || settings.theme || "afterglow";
+    savedTheme = applyTheme(settings.theme || localStorage.theme);
+    $("#theme").value = savedTheme;
     $("#settings-status").textContent = "";
     $("#model-options").replaceChildren();
     renderSkills((settings.skills || "").split(","));
@@ -123,6 +125,7 @@ export function setupSettings(getState, refresh) {
     button.onclick = () => selectTab(button.dataset.tab);
   });
   $("#settings").addEventListener("close", () => {
+    applyTheme(savedTheme);
     discovery.invalidate();
     $("#detect-models").disabled = false;
   });
@@ -130,6 +133,7 @@ export function setupSettings(getState, refresh) {
     event.preventDefault();
     const button = $("#settings-save");
     button.disabled = true;
+    const theme = $("#theme").value;
     const skills = [...$("#skill-options").querySelectorAll("input:checked")].map(item => item.value).join(",");
     const agents = [...$("#agent-options").querySelectorAll("input:checked")].map(item => item.value).join(",");
     if (agents && !$("#multi-agent").checked) {
@@ -140,10 +144,11 @@ export function setupSettings(getState, refresh) {
     try {
       await api("/api/settings", { method: "POST", body: {
         base_url: $("#base-url").value.trim(), model: $("#model").value.trim(),
-        theme: $("#theme").value, skills, agents,
+        theme, skills, agents,
         multi_agent: $("#multi-agent").checked ? "true" : "false",
         max_agents: $("#max-agents").value,
       }});
+      savedTheme = applyTheme(theme);
       sessionStorage.apiKey = $("#api-key").value.trim();
       await refresh();
       $("#settings").close();
