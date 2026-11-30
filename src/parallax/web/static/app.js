@@ -14,8 +14,10 @@ const stateOwner = new RequestOwner();
 
 const searchOwner = new RequestOwner();
 const searchInput = $("#chat-search");
+const searchMore = $("#search-more");
 let searchTimer;
 let searchResult = null;
+let moreRequest = null;
 
 function renderConversationList() {
   const searching = Boolean(searchInput.value.trim());
@@ -25,7 +27,9 @@ function renderConversationList() {
   const count = String(entries.length).padStart(2, "0");
   $("#conversation-count").textContent = pending ? "…" : result?.failed ? "—"
     : count + (result?.has_more ? "+" : "");
-  const root = $("#conversations");
+  const root = $("#conversation-links");
+  searchMore.hidden = !result?.next_cursor;
+  searchMore.disabled = moreRequest !== null;
   root.replaceChildren();
   for (const [index, item] of entries.entries()) {
     const button = node("button", "chat-link" + (item.id === current ? " active" : ""));
@@ -42,23 +46,39 @@ function renderConversationList() {
   } else if (!entries.length) {
     const text = pending ? "正在搜索…" : searching ? "没有匹配的对话" : "分析记录将保存在这里";
     root.append(node("p", "list-empty", text));
-  } else if (result?.has_more) {
-    root.append(node("p", "list-empty", "还有更多匹配，请缩小关键词范围。"));
   }
+}
+function searchPage(query, cursor) {
+  const params = new URLSearchParams({ q: query });
+  if (cursor) params.set("before", cursor);
+  return api(`/api/conversations?${params}`);
+}
+function appendUniqueConversations(first, second) {
+  const included = new Set(first.map(item => item.id));
+  return [...first, ...second.filter(item => !included.has(item.id))];
 }
 function renderConversations(event) {
   if (event?.isComposing) return;
   const owns = searchOwner.next();
   clearTimeout(searchTimer);
   const query = searchInput.value.trim();
-  if (searchResult?.query !== query || searchResult?.failed) searchResult = null;
+  if (searchResult?.query !== query || searchResult?.failed) {
+    searchResult = null;
+    moreRequest = null;
+  }
   renderConversationList();
   if (!query) return;
   searchTimer = setTimeout(async () => {
     try {
-      const result = await api(`/api/conversations?${new URLSearchParams({ q: query })}`);
+      const result = await searchPage(query);
       if (!owns()) return;
-      searchResult = { ...result, query };
+      if (searchResult?.expanded) {
+        searchResult.conversations = appendUniqueConversations(
+          result.conversations, searchResult.conversations
+        );
+      } else {
+        searchResult = { ...result, query };
+      }
     } catch (error) {
       if (!owns()) return;
       searchResult ??= { query, failed: true };
@@ -67,6 +87,35 @@ function renderConversations(event) {
     renderConversationList();
   }, event ? 180 : 0);
 }
+searchMore.onclick = async event => {
+  const cursor = searchResult?.next_cursor;
+  if (!cursor || moreRequest) return;
+  const request = Symbol();
+  moreRequest = request;
+  searchMore.disabled = true;
+  try {
+    const page = await searchPage(searchResult.query, cursor);
+    if (moreRequest !== request || searchResult?.next_cursor !== cursor) return;
+    const focusNext = event.detail === 0 &&
+      (document.activeElement === document.body || document.activeElement === searchMore);
+    const start = searchResult.conversations.length;
+    searchResult = {
+      ...searchResult,
+      ...page,
+      conversations: appendUniqueConversations(searchResult.conversations, page.conversations),
+      expanded: true,
+    };
+    renderConversationList();
+    if (focusNext) $("#conversation-links").children[start]?.focus();
+  } catch (error) {
+    if (moreRequest === request) notify(error.message);
+  } finally {
+    if (moreRequest === request) {
+      moreRequest = null;
+      searchMore.disabled = false;
+    }
+  }
+};
 searchInput.oncompositionend = renderConversations;
 async function refreshState() {
   const owns = stateOwner.next();
