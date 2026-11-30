@@ -11,6 +11,8 @@ from pathlib import Path
 
 
 class WebStore:
+    _CONVERSATION_LIST_LIMIT = 200
+
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -23,8 +25,9 @@ class WebStore:
                     reference_ids_json TEXT NOT NULL, created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS conversations_updated
-                    ON conversations(updated_at DESC);
+                CREATE INDEX IF NOT EXISTS conversations_updated_order
+                    ON conversations(updated_at DESC, conversation_id DESC);
+                DROP INDEX IF EXISTS conversations_updated;
                 CREATE TABLE IF NOT EXISTS messages (
                     message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
                     role TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL,
@@ -85,9 +88,36 @@ class WebStore:
     def list_conversations(self) -> list[dict[str, object]]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM conversations ORDER BY updated_at DESC LIMIT 200"
+                "SELECT * FROM conversations ORDER BY updated_at DESC, conversation_id DESC LIMIT ?",
+                (self._CONVERSATION_LIST_LIMIT,),
             ).fetchall()
         return [self._conversation(row) for row in rows]
+
+    def search_conversations(
+        self, query: str, *, before: tuple[str, str] | None = None
+    ) -> dict[str, object]:
+        sql = "SELECT * FROM conversations WHERE instr(casefold(title), ?) > 0"
+        parameters = [query.casefold()]
+        if before is not None:
+            sql += " AND (updated_at, conversation_id) < (?, ?)"
+            parameters.extend(before)
+        with self._connect() as db:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            rows = db.execute(
+                sql + " ORDER BY updated_at DESC, conversation_id DESC LIMIT ?",
+                (*parameters, self._CONVERSATION_LIST_LIMIT + 1),
+            ).fetchall()
+        has_more = len(rows) > self._CONVERSATION_LIST_LIMIT
+        rows = rows[: self._CONVERSATION_LIST_LIMIT]
+        next_cursor = None
+        if has_more:
+            boundary = rows[-1]
+            next_cursor = f"{boundary['updated_at']},{boundary['conversation_id']}"
+        return {
+            "conversations": [self._conversation(row) for row in rows],
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
 
     def conversation(self, conversation_id: str) -> dict[str, object] | None:
         with self._connect() as db:
