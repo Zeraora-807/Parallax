@@ -62,9 +62,10 @@ export function prependMessages(page) {
 }
 export function renderContext(state, conversation) {
   const refs = conversation?.reference_ids || [];
+  const referenceTitles = conversation?.reference_titles;
   $("#reference-count").textContent = refs.length;
   $("#references").replaceChildren(...(refs.length ? refs.map(id =>
-    node("span", "", state.conversations.find(c => c.id === id)?.title || "参考对话"))
+    node("span", "", referenceTitles?.[id] || state.conversations.find(c => c.id === id)?.title || "参考对话"))
     : [node("p", "quiet", "新建对话时选择参考记录")]));
   const skills = (state.settings.skills || "").split(",").filter(Boolean);
   $("#skill-count").textContent = skills.length;

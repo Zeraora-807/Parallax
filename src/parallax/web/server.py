@@ -299,6 +299,9 @@ def make_handler(application: WebApplication):
                         application.store.message_page(conversation_id, before=cursors[0])
                     )
                 conversation.update(application.store.message_page(conversation_id))
+                conversation["reference_titles"] = application.store.conversation_titles(
+                    conversation["reference_ids"]
+                )
                 conversation["attachments"] = application.store.attachments(conversation_id)
                 return self._json(conversation)
             target = "index.html" if path in {"/", "/index.html"} else path.removeprefix("/")

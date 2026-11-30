@@ -110,6 +110,18 @@ class WebStore:
             "updated_at": row["updated_at"],
         }
 
+    def conversation_titles(self, conversation_ids: list[str]) -> dict[str, str]:
+        if not conversation_ids:
+            return {}
+        placeholders = ",".join("?" for _ in conversation_ids)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT conversation_id, title FROM conversations "
+                f"WHERE conversation_id IN ({placeholders})",
+                conversation_ids,
+            )
+            return {row["conversation_id"]: row["title"] for row in rows}
+
     def add_message(
         self, conversation_id: str, role: str, content: str, status: str = "done"
     ) -> str:
