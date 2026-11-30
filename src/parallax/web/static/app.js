@@ -206,5 +206,5 @@ $("#file").onchange = async event => {
   finally { submitting = false; event.target.value = ""; updateControls(); }
 };
 refreshState().then(() => {
-  applyTheme(localStorage.theme || state.settings.theme || "afterglow");
+  applyTheme(state.settings.theme || localStorage.theme);
 }).catch(error => notify(error.message));
