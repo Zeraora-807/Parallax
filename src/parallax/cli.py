@@ -823,18 +823,14 @@ def _backup(arguments: argparse.Namespace) -> int:
 
 
 def _logs(arguments: argparse.Namespace) -> int:
-    events = SQLiteEventStore(arguments.database)
+    events = SQLiteEventStore(arguments.database, read_only=True)
     if arguments.logs_command == "export":
         events.export_jsonl(arguments.run_id, arguments.output)
         print(arguments.output)
         return 0
-    print(
-        json.dumps(
-            {"run": events.run(arguments.run_id), "events": events.events(arguments.run_id)},
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+    with events.snapshot(arguments.run_id) as (run, records):
+        output = {"run": run, "events": list(records)}
+    print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
 

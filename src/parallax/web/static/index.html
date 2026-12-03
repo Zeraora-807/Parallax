@@ -12,16 +12,21 @@
 <aside class="sidebar" id="sidebar">
 <a class="brand" href="/" aria-label="Parallax 首页"><span class="brand-mark" aria-hidden="true">Ⅱ</span><span>parallax</span></a>
 <button id="new-chat" class="new-button"><span>新对话</span><span aria-hidden="true">＋</span></button>
-<div class="section-label"><span>对话记录</span><span id="conversation-count">00</span></div>
-<label class="search"><span class="sr-only">搜索对话</span><input id="chat-search" type="search" placeholder="搜索对话…"></label>
-<nav id="conversations" aria-label="对话列表"></nav>
+<div class="section-label"><span>对话记录</span><span id="conversation-count" aria-live="polite">00</span></div>
+<label class="search"><span class="sr-only">搜索对话标题</span><input id="chat-search" type="search" maxlength="512" placeholder="搜索对话标题…"></label>
+<nav id="conversations" aria-label="对话列表">
+<div id="conversation-links"></div><button id="search-more" class="chat-link" type="button" hidden>加载更多匹配</button>
+</nav>
 <footer class="sidebar-footer"><button id="settings-open" class="settings-button"><span aria-hidden="true">⚙</span> 设置与扩展 <span class="shortcut">↗</span></button><div class="local-status"><i></i><span>本地工作区</span><span class="mono">v0.3</span></div></footer>
 </aside>
 <main class="workspace">
 <header class="topbar"><button class="icon-button mobile-toggle" id="menu-toggle" aria-label="展开会话导航" aria-expanded="false">☰</button><div class="breadcrumb"><span>工作台</span><span class="slash">/</span><h1 id="chat-title">新对话</h1></div><span id="run-state" class="run-state">就绪</span></header>
 <div class="work-body">
 <section class="conversation-pane">
-<div id="messages" class="messages" aria-label="对话内容" tabindex="0"></div>
+<div id="messages" class="messages" aria-label="对话内容" tabindex="0">
+<div class="history-controls"><button id="load-older" class="secondary" type="button" hidden>加载更早消息</button></div>
+<div id="message-list"></div>
+</div>
 <div class="compose-area"><form id="composer" class="composer">
 <div id="attachments" class="attachment-list"></div><label class="sr-only" for="message">分析任务</label>
 <textarea id="message" rows="3" maxlength="20000" placeholder="描述问题，或添加需要分析的样本…" required></textarea>
