@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -63,15 +64,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--web", action="store_true", help="open the demonstration conversations")
     parser.add_argument("--output", type=Path, help="keep the JSONL export at a new file path")
+    parser.add_argument(
+        "--keep", type=Path, metavar="NEW_DIR", help="keep the demo in a new directory"
+    )
     args = parser.parse_args()
-    with TemporaryDirectory(prefix="parallax-demo-") as temp:
-        directory = Path(temp)
-        try:
+    try:
+        with ExitStack() as stack:
+            if args.keep is None:
+                directory = Path(stack.enter_context(TemporaryDirectory(prefix="parallax-demo-")))
+            else:
+                directory = args.keep
+                directory.mkdir(parents=True)
             run_demo(directory, args.output or directory / "trace.jsonl", web=args.web)
-        except FileExistsError as error:
-            parser.exit(1, f"{error}\n")
-        except KeyboardInterrupt:
-            pass
+    except FileExistsError as error:
+        parser.exit(1, f"{error}\n")
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

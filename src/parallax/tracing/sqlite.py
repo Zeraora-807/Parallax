@@ -7,8 +7,17 @@ import sqlite3
 import threading
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, TextIO
+
+
+_EVENT_SELECT = """
+    SELECT event_id, sequence, timestamp, event_type, status, trace_id,
+           call_id, attempt_id, reason_code, policy_version, data_json
+    FROM events WHERE run_id = ?
+"""
+_MAX_SEQUENCE = (1 << 63) - 1
 
 
 class SQLiteEventStore:
@@ -62,6 +71,10 @@ class SQLiteEventStore:
                 );
                 CREATE INDEX IF NOT EXISTS events_run_sequence
                     ON events(run_id, sequence);
+                CREATE INDEX IF NOT EXISTS events_run_status_sequence
+                    ON events(run_id, status, sequence);
+                CREATE INDEX IF NOT EXISTS events_run_type_sequence
+                    ON events(run_id, event_type, sequence);
                 CREATE TRIGGER IF NOT EXISTS events_no_update
                 BEFORE UPDATE ON events BEGIN
                     SELECT RAISE(ABORT, 'events are append-only');
@@ -147,27 +160,52 @@ class SQLiteEventStore:
 
     @staticmethod
     def _iter_events(connection: sqlite3.Connection, run_id: str) -> Iterator[dict[str, Any]]:
-        rows = connection.execute(
-            """SELECT event_id, sequence, timestamp, event_type, status, trace_id,
-                      call_id, attempt_id, reason_code, policy_version, data_json
-               FROM events WHERE run_id=? ORDER BY sequence""",
-            (run_id,),
-        )
+        rows = connection.execute(_EVENT_SELECT + " ORDER BY sequence", (run_id,))
         for row in rows:
-            yield {
-                "event_id": row[0],
-                "run_id": run_id,
-                "sequence": row[1],
-                "timestamp": row[2],
-                "event": row[3],
-                "status": row[4],
-                "trace_id": row[5],
-                "call_id": row[6],
-                "attempt_id": row[7],
-                "reason_code": row[8],
-                "policy_version": row[9],
-                "data": json.loads(row[10]),
-            }
+            yield _event_from_row(run_id, row)
+
+    def query_events(
+        self,
+        run_id: str,
+        *,
+        after: int = 0,
+        through: int | None = None,
+        status: str | None = None,
+        event_type: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Read one ordered page. Pass its through value to keep later appends out."""
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        if not 0 <= after <= _MAX_SEQUENCE:
+            raise ValueError("after must be a non-negative SQLite integer")
+        if through is not None and not after <= through <= _MAX_SEQUENCE:
+            raise ValueError("through must be a SQLite integer greater than or equal to after")
+
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            boundary = connection.execute(
+                """SELECT (SELECT COALESCE(MAX(sequence), 0)
+                          FROM events WHERE events.run_id = runs.run_id)
+                   FROM runs WHERE run_id = ?""",
+                (run_id,),
+            ).fetchone()
+            if boundary is None:
+                raise ValueError(f"unknown run: {run_id}")
+            end = boundary[0] if through is None else min(through, boundary[0])
+            # A single integer range lets SQLite use the status/type index before ANALYZE.
+            query = _EVENT_SELECT + " AND sequence BETWEEN (? + 1) AND ?"
+            params: list[str | int] = [run_id, after, end]
+            if status is not None:
+                query += " AND status = ?"
+                params.append(status)
+            if event_type is not None:
+                query += " AND event_type = ?"
+                params.append(event_type)
+            rows = connection.execute(query + " ORDER BY sequence LIMIT ?", (*params, limit + 1))
+            page = [_event_from_row(run_id, row) for row in islice(rows, limit)]
+            next_after = page[-1]["sequence"] if next(rows, None) is not None else None
+        return {"run_id": run_id, "through": end, "next_after": next_after, "events": page}
 
     def run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
@@ -253,6 +291,23 @@ class SQLiteEventStore:
 
 def _optional_string(value: object) -> str | None:
     return str(value) if value is not None else None
+
+
+def _event_from_row(run_id: str, row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "event_id": row[0],
+        "run_id": run_id,
+        "sequence": row[1],
+        "timestamp": row[2],
+        "event": row[3],
+        "status": row[4],
+        "trace_id": row[5],
+        "call_id": row[6],
+        "attempt_id": row[7],
+        "reason_code": row[8],
+        "policy_version": row[9],
+        "data": json.loads(row[10]),
+    }
 
 
 def _write_record(stream: TextIO, kind: str, data: dict[str, Any]) -> None:

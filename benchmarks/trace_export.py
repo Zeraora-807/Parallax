@@ -13,15 +13,14 @@ import sqlite3
 import statistics
 import subprocess
 import tracemalloc
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from _trace_fixture import RUN_ID, positive, seed
 from parallax.tracing import SQLiteEventStore
 
 BASELINE = "95c8fdec56ea50c1a47c71a7c37b2e7e22a60e2c"
 ROOT = Path(__file__).resolve().parents[1]
-RUN_ID = "benchmark"
 
 
 def load_baseline(directory: Path):
@@ -32,23 +31,6 @@ def load_baseline(directory: Path):
             cwd=ROOT, stdout=stream, check=True,
         )
     return runpy.run_path(str(source))["SQLiteEventStore"]
-
-
-def seed(database: Path, count: int, payload_bytes: int) -> None:
-    SQLiteEventStore(database)
-    timestamp = "2026-01-01T00:00:00+00:00"
-    payload = json.dumps({"text": "x" * payload_bytes})
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute(
-            "INSERT INTO runs VALUES (?, ?, ?, 'completed', NULL, 'bench', '{}')",
-            (RUN_ID, timestamp, timestamp),
-        )
-        db.executemany(
-            """INSERT INTO events
-               (run_id, sequence, timestamp, event_type, status, trace_id, data_json)
-               VALUES (?, ?, ?, 'document.read', 'ok', ?, ?)""",
-            ((RUN_ID, index, timestamp, RUN_ID, payload) for index in range(1, count + 1)),
-        )
 
 
 def measure(store, destination: Path) -> int:
@@ -89,13 +71,6 @@ def compare(directory: Path, count: int, payload_bytes: int, repeats: int, basel
         "output_bytes": paths["streaming"].stat().st_size,
         "sha256": digest,
     }
-
-
-def positive(text: str) -> int:
-    value = int(text)
-    if value < 1:
-        raise argparse.ArgumentTypeError("expected a positive integer")
-    return value
 
 
 def main() -> None:

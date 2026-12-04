@@ -26,3 +26,5 @@ jobs:
       - run: python -m pip install .
       - run: python -m unittest discover -s tests -v
       - run: python examples/audit_demo.py
+      - name: Compare a filtered log page with the full CLI output
+        run: python benchmarks/trace_query.py --events 4000 --repeats 1

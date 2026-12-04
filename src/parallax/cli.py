@@ -281,12 +281,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     logs = subparsers.add_parser("logs", help="inspect or export structured run events")
     logs_sub = logs.add_subparsers(dest="logs_command", required=True)
-    for name in ("show", "export"):
-        command = logs_sub.add_parser(name)
+    for name, summary in (
+        ("show", "print the whole run and its events as JSON"),
+        ("export", "write the run and its events to a new JSONL file"),
+        ("query", "read one filtered page of events in sequence order"),
+    ):
+        command = logs_sub.add_parser(name, help=summary)
         command.add_argument("run_id")
         command.add_argument("--database", type=Path, required=True)
         if name == "export":
             command.add_argument("--output", type=Path, required=True)
+        elif name == "query":
+            command.add_argument("--status", help="exact event status, e.g. error")
+            command.add_argument("--event", help="exact event type, e.g. document.read")
+            command.add_argument("--after", type=int, default=0, help="exclusive sequence boundary")
+            command.add_argument(
+                "--through", type=int, help="inclusive boundary returned by the first page"
+            )
+            command.add_argument(
+                "--limit", type=int, default=50, help="page size from 1 to 1000 (default 50)"
+            )
     web = subparsers.add_parser("web", help="start the local WebUI")
     web.add_argument("--data-root", type=Path, default=Path(".parallax-web"))
     web.add_argument("--skill-root", type=Path, default=Path("skills"))
@@ -828,8 +842,18 @@ def _logs(arguments: argparse.Namespace) -> int:
         events.export_jsonl(arguments.run_id, arguments.output)
         print(arguments.output)
         return 0
-    with events.snapshot(arguments.run_id) as (run, records):
-        output = {"run": run, "events": list(records)}
+    if arguments.logs_command == "query":
+        output = events.query_events(
+            arguments.run_id,
+            after=arguments.after,
+            through=arguments.through,
+            status=arguments.status,
+            event_type=arguments.event,
+            limit=arguments.limit,
+        )
+    else:
+        with events.snapshot(arguments.run_id) as (run, records):
+            output = {"run": run, "events": list(records)}
     print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
