@@ -1,14 +1,40 @@
 import { $, api, node, notify, RequestOwner } from "./api.js";
 import { applyTheme } from "./ui.js";
 
+const credentialName = "parallax.modelCredential";
+const endpoint = value => (value || "").trim().replace(/\/+$/, "");
+
+export function modelKeyFor(base) {
+  const address = endpoint(base);
+  if (!address) return "";
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(credentialName));
+    return saved?.address === address && typeof saved.key === "string" ? saved.key : "";
+  } catch {
+    return "";
+  }
+}
+
 export function setupSettings(getState, refresh) {
   const discovery = new RequestOwner();
-  let detectedFor = "";
+  let fieldAddress = "";
+  let legacyKey = false;
+  try {
+    legacyKey = Boolean(sessionStorage.getItem("apiKey"));
+    sessionStorage.removeItem("apiKey");
+  } catch { /* Archived conversations can be read with browser storage disabled. */ }
   let savedTheme = "afterglow";
   const showStatus = (message, error = false) => {
     $("#model-status").textContent = message;
     $("#model-status").classList.toggle("error", error);
   };
+  function syncKeyField() {
+    const address = endpoint($("#base-url").value);
+    if (address !== fieldAddress) {
+      fieldAddress = address;
+      $("#api-key").value = modelKeyFor(address);
+    }
+  }
   function selectTab(tab) {
     document.querySelectorAll("[data-tab]").forEach(button => {
       if (button.dataset.tab === tab) button.setAttribute("aria-current", "page");
@@ -71,8 +97,9 @@ export function setupSettings(getState, refresh) {
   async function open(tab = "connection") {
     try { await refresh(); } catch (error) { notify(error.message); return; }
     const settings = getState().settings;
-    $("#api-key").value = sessionStorage.apiKey || "";
     $("#base-url").value = settings.base_url || "https://api.deepseek.com";
+    fieldAddress = endpoint($("#base-url").value);
+    $("#api-key").value = modelKeyFor(fieldAddress);
     $("#model").value = settings.model || "";
     $("#multi-agent").checked = settings.multi_agent === "true";
     $("#max-agents").value = settings.max_agents || "4";
@@ -80,6 +107,7 @@ export function setupSettings(getState, refresh) {
     $("#theme").value = savedTheme;
     $("#settings-status").textContent = "";
     $("#model-options").replaceChildren();
+    showStatus(legacyKey ? "请为当前接口重新输入旧版会话的 API key。" : "可手动填写模型 ID，或点击「检测模型」。");
     renderSkills((settings.skills || "").split(","));
     renderAgents((settings.agents || "").split(","));
     renderMemories();
@@ -87,6 +115,7 @@ export function setupSettings(getState, refresh) {
     $("#settings").showModal();
   }
   async function detectModels() {
+    syncKeyField();
     const base = $("#base-url").value.trim();
     const key = $("#api-key").value.trim();
     if (!base) { showStatus("请先填写接口地址。", true); return; }
@@ -99,9 +128,11 @@ export function setupSettings(getState, refresh) {
       if (!owns()) return;
       $("#model-options").replaceChildren(...result.models.map(model => new Option(model, model)));
       if (result.models.length) {
-        if (!result.models.includes($("#model").value)) $("#model").value = result.models[0];
-        showStatus(`检测到 ${result.models.length} 个模型，可从列表选择。`);
-        detectedFor = base + "\n" + key;
+        const model = $("#model");
+        if (!model.value.trim()) model.value = result.models[0];
+        const hint = result.models.includes(model.value.trim())
+          ? "可从列表选择。" : "列表中没有当前 ID，已保留填写的值。";
+        showStatus(`检测到 ${result.models.length} 个模型。${hint}`);
       } else showStatus("未检测到模型，请手动输入模型 ID。", true);
     } catch (error) {
       if (owns()) showStatus(`检测失败，可手动输入模型 ID。 ${error.message}`, true);
@@ -109,14 +140,11 @@ export function setupSettings(getState, refresh) {
   }
   for (const selector of ["#api-key", "#base-url"]) {
     $(selector).addEventListener("input", () => {
+      syncKeyField();
       discovery.invalidate();
       $("#detect-models").disabled = false;
       $("#model-options").replaceChildren();
-      showStatus("连接信息已更改，离开输入框后将重新检测。");
-    });
-    $(selector).addEventListener("change", () => {
-      const fingerprint = $("#base-url").value.trim() + "\n" + $("#api-key").value.trim();
-      if (fingerprint !== detectedFor) void detectModels();
+      showStatus("可直接保存，或点击「检测模型」读取当前接口的列表。");
     });
   }
   $("#detect-models").onclick = detectModels;
@@ -127,12 +155,16 @@ export function setupSettings(getState, refresh) {
   $("#settings").addEventListener("close", () => {
     applyTheme(savedTheme);
     discovery.invalidate();
+    $("#api-key").value = "";
     $("#detect-models").disabled = false;
   });
   $("#settings-form").onsubmit = async event => {
     event.preventDefault();
     const button = $("#settings-save");
     button.disabled = true;
+    syncKeyField();
+    const base = $("#base-url").value.trim();
+    const key = $("#api-key").value.trim();
     const theme = $("#theme").value;
     const skills = [...$("#skill-options").querySelectorAll("input:checked")].map(item => item.value).join(",");
     const agents = [...$("#agent-options").querySelectorAll("input:checked")].map(item => item.value).join(",");
@@ -143,13 +175,18 @@ export function setupSettings(getState, refresh) {
     }
     try {
       await api("/api/settings", { method: "POST", body: {
-        base_url: $("#base-url").value.trim(), model: $("#model").value.trim(),
+        base_url: base, model: $("#model").value.trim(),
         theme, skills, agents,
         multi_agent: $("#multi-agent").checked ? "true" : "false",
         max_agents: $("#max-agents").value,
       }});
       savedTheme = applyTheme(theme);
-      sessionStorage.apiKey = $("#api-key").value.trim();
+      if (key && endpoint(base)) {
+        sessionStorage.setItem(credentialName, JSON.stringify({ address: endpoint(base), key }));
+      } else {
+        sessionStorage.removeItem(credentialName);
+      }
+      legacyKey = false;
       await refresh();
       $("#settings").close();
       notify("设置已保存");

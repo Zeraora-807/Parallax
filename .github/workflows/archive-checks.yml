@@ -28,3 +28,14 @@ jobs:
       - run: python examples/audit_demo.py
       - name: Compare a filtered log page with the full CLI output
         run: python benchmarks/trace_query.py --events 4000 --repeats 1
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ".[browser-test]"
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/browser/model_ui.py -v

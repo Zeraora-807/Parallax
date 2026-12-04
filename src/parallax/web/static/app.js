@@ -1,18 +1,20 @@
 import { $, api, node, notify, RequestOwner } from "./api.js";
 import { emptyView, renderMessages, prependMessages, renderContext, applyTheme } from "./ui.js";
-import { setupSettings } from "./settings.js";
+import { modelKeyFor, setupSettings } from "./settings.js";
 
 let state = { conversations: [], settings: {}, skills: [], agents: [], memories: [] };
 let current = null;
 let conversation = null;
 let poll = null;
 let historyRequest = null;
-let submitting = false;
+let submitting = null;
 let loading = false;
+let readFailed = false;
 const drafts = new Map();
 const owner = new RequestOwner();
 const stateOwner = new RequestOwner();
 const loadOlder = $("#load-older");
+const retryRead = $("#retry-read");
 
 const searchOwner = new RequestOwner();
 const searchInput = $("#chat-search");
@@ -129,11 +131,24 @@ async function refreshState() {
 }
 function updateControls() {
   const running = conversation?.messages.some(item => item.status === "running") || false;
-  $("#send").disabled = submitting || loading || running;
-  $("#attach-button").disabled = submitting || loading || running;
+  const last = conversation?.messages.at(-1);
+  const failedReply = last?.role === "assistant" && last.status === "error";
+  const busy = Boolean(submitting) || loading || readFailed || running;
+  $("#send").disabled = busy;
+  $("#attach-button").disabled = busy;
   loadOlder.disabled = historyRequest !== null;
-  $("#run-state").textContent = running ? "分析中" : loading ? "读取中" : "就绪";
-  $("#run-state").classList.toggle("running", running);
+  retryRead.hidden = !readFailed;
+  retryRead.disabled = loading;
+  let label = "就绪";
+  if (loading) label = "正在读取对话";
+  else if (readFailed) label = "读取中断";
+  else if (submitting?.id === current) label = submitting.label;
+  else if (running) label = "等待 AI 回复";
+  else if (failedReply) label = "上次回复失败";
+  const status = $("#run-state");
+  if (status.textContent !== label) status.textContent = label;
+  status.classList.toggle("running", label === "等待 AI 回复");
+  status.classList.toggle("error", label === "读取中断" || label === "上次回复失败");
 }
 function messagesChanged(previous, next) {
   if (!previous || previous.messages.length !== next.messages.length ||
@@ -165,6 +180,7 @@ async function openConversation(id) {
   conversation = null;
   historyRequest = null;
   loading = true;
+  readFailed = false;
   $("#message").value = drafts.get(id) || "";
   $("#chat-title").textContent = state.conversations.find(item => item.id === id)?.title || "读取中";
   loadOlder.hidden = true;
@@ -176,13 +192,18 @@ async function openConversation(id) {
   await fetchConversation(id, changed);
 }
 async function fetchConversation(id, forceScroll = false) {
+  if (current !== id) return;
   const owns = owner.next();
   try {
     const result = await api(`/api/conversations/${id}`);
     if (!owns() || current !== id) return;
+    if (!Array.isArray(result?.messages) || !Array.isArray(result.attachments)) {
+      throw new Error("对话数据不完整，请重新读取。");
+    }
     const previous = conversation;
     conversation = keepOlderMessages(previous, result);
     loading = false;
+    readFailed = false;
     $("#chat-title").textContent = result.title;
     if (messagesChanged(previous, conversation)) renderMessages(conversation, forceScroll);
     $("#attachments").replaceChildren(...result.attachments.map(item => node("span", "attachment", item.name)));
@@ -194,11 +215,13 @@ async function fetchConversation(id, forceScroll = false) {
     if (result.messages.some(item => item.status === "running")) {
       poll = setTimeout(() => fetchConversation(id).catch(error => notify(error.message)), 1400);
     } else if (previous?.messages.some(item => item.status === "running")) {
-      await refreshState();
+      await refreshState().catch(error => { if (owns()) notify(error.message); });
     }
   } catch (error) {
     if (!owns() || current !== id) return;
     loading = false;
+    readFailed = true;
+    if (!conversation) $("#message-list").replaceChildren(node("p", "quiet", "暂时无法读取这段对话。"));
     updateControls();
     // A temporary disconnect must not strand an in-progress conversation.
     clearTimeout(poll);
@@ -206,6 +229,13 @@ async function fetchConversation(id, forceScroll = false) {
     throw error;
   }
 }
+retryRead.onclick = () => {
+  if (!current || !readFailed || loading) return;
+  clearTimeout(poll);
+  loading = true;
+  updateControls();
+  fetchConversation(current).catch(error => notify(error.message));
+};
 loadOlder.onclick = async () => {
   const cursor = conversation?.older_messages_before;
   if (!cursor || historyRequest) return;
@@ -275,15 +305,16 @@ $("#new-form").onsubmit = async event => {
 };
 $("#composer").onsubmit = async event => {
   event.preventDefault();
-  if (submitting || loading || conversation?.messages.some(item => item.status === "running")) return;
-  const content = $("#message").value.trim();
+  if ($("#send").disabled) return;
+  const draft = $("#message").value;
+  const content = draft.trim();
   if (!content) return;
   if (!state.settings.model || !state.settings.base_url) {
     notify("请先连接模型。你的草稿已保留。");
     await settings.open();
     return;
   }
-  submitting = true;
+  submitting = { id: current, label: "正在发送" };
   updateControls();
   let target = current;
   const sourceDraft = current;
@@ -291,38 +322,43 @@ $("#composer").onsubmit = async event => {
     if (!target) {
       const result = await api("/api/conversations", { method: "POST", body: { title: content.slice(0, 36), reference_ids: [] } });
       target = result.id;
+      submitting.id = target;
       if (current === null) current = target;
     }
     await api(`/api/conversations/${target}/messages`, { method: "POST", body: {
-      content, api_key: sessionStorage.apiKey || "", base_url: state.settings.base_url,
+      content, api_key: modelKeyFor(state.settings.base_url), base_url: state.settings.base_url,
       model: state.settings.model, skills: (state.settings.skills || "").split(",").filter(Boolean),
       agents: (state.settings.agents || "").split(",").filter(Boolean),
       multi_agent: state.settings.multi_agent === "true",
       max_agents: Number(state.settings.max_agents || 4),
     }});
-    if ((drafts.get(sourceDraft) || "").trim() === content) drafts.delete(sourceDraft);
-    if (current === target && $("#message").value.trim() === content) $("#message").value = "";
-    await refreshState();
+    for (const id of [sourceDraft, target]) {
+      if (drafts.get(id) === draft) drafts.delete(id);
+    }
+    if (current === target && $("#message").value === draft) $("#message").value = "";
     if (current === target) await fetchConversation(target, true);
+    await refreshState();
   } catch (error) { notify(error.message); }
-  finally { submitting = false; updateControls(); }
+  finally { submitting = null; updateControls(); }
 };
 $("#attach-button").onclick = () => $("#file").click();
 $("#file").onchange = async event => {
   const file = event.target.files[0];
   if (!file) return;
+  if ($("#attach-button").disabled) { event.target.value = ""; return; }
   if (file.size < 1 || file.size > 64 * 1024 * 1024) {
     notify("请选择 1 字节至 64 MiB 的文件。");
     event.target.value = "";
     return;
   }
-  submitting = true;
+  submitting = { id: current, label: "正在上传" };
   updateControls();
   let target = current;
   try {
     if (!target) {
       const result = await api("/api/conversations", { method: "POST", body: { title: file.name, reference_ids: [] } });
       target = result.id;
+      submitting.id = target;
       if (current === null) current = target;
     }
     await api(`/api/conversations/${target}/attachments?name=${encodeURIComponent(file.name)}`, { method: "POST", body: await file.arrayBuffer() });
@@ -330,7 +366,7 @@ $("#file").onchange = async event => {
     if (current === target) await fetchConversation(target);
     notify("样本已添加");
   } catch (error) { notify(error.message); }
-  finally { submitting = false; event.target.value = ""; updateControls(); }
+  finally { submitting = null; event.target.value = ""; updateControls(); }
 };
 refreshState().then(() => {
   applyTheme(state.settings.theme || localStorage.theme);

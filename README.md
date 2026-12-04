@@ -24,6 +24,12 @@ notes-audit / completed
 
 运行 `python examples/audit_demo.py --web`，在侧栏打开「课程笔记归档」即可看到上图。要保留可检查的导出文件，运行 `python examples/audit_demo.py --output notes.jsonl` 并使用一个新文件名。
 
+## AI 对话与模型设置
+
+在「设置与扩展 → 模型连接」填写接口地址，再输入该地址使用的 API key。可以手填模型 ID，也可以点「检测模型」查看列表。检测会保留已填写的 ID。密钥与完整接口地址（包括路径）绑定，保存在当前标签页会话。升级前保存过无地址标记的旧版密钥，需要重新填写一次。
+
+对话顶部会显示「正在发送」「等待 AI 回复」或「上次回复失败」。看到「读取中断」时，点「重新读取」即可更新当前对话，草稿会保留，也不会重复提交消息。回复中的标题、编号清单和代码块在手机和桌面都可直接阅读。
+
 ## 按条件查日志
 
 下面三条命令使用同一份笔记。第一条将示例保存在新目录 `notes-demo`，第二条读取前两条成功事件，第三条接着读。
@@ -81,5 +87,13 @@ python -m unittest discover -s tests -v
 ```
 
 回归测试覆盖筛选和续页、翻页间追加事件、旧库只读查询、导出快照与失败清理，以及通过本地 HTTP 接口读取 405 条同名对话和 405 条历史消息。[日志查询测试](tests/test_trace_query.py) · [导出测试](tests/test_trace_export.py) · [历史检索测试](tests/test_web_archive.py)
+
+浏览器回归使用临时 SQLite 工作区和模拟模型响应，覆盖模型设置、回复状态、草稿保留和手机排版。[浏览器测试](tests/browser/model_ui.py)
+
+```bash
+python -m pip install ".[browser-test]"
+python -m playwright install chromium
+python tests/browser/model_ui.py -v
+```
 
 项目采用 GPL-3.0-only 许可证。[许可证](LICENSE) · [安全问题反馈](SECURITY.md)

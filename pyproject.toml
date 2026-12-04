@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0,<9", "ruff>=0.8,<1"]
+browser-test = ["playwright>=1.50,<2"]
 
 [project.scripts]
 parallax = "parallax.cli:main"

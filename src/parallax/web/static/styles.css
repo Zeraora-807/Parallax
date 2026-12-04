@@ -52,6 +52,9 @@ textarea { resize:vertical; }
 .slash { color:var(--subtle); }
 .run-state { font:10px var(--mono); white-space:nowrap; color:var(--muted); }
 .run-state.running { color:var(--accent); }
+.run-state.error { color:var(--red); }
+.conversation-status { display:flex; align-items:center; gap:10px; flex:none; }
+#retry-read { padding:4px 6px; color:var(--accent); font-size:12px; text-decoration:underline; }
 .work-body { display:grid; grid-template-columns:minmax(0,1fr) 238px; min-height:0; }
 .conversation-pane { min-height:0; min-width:0; display:flex; flex-direction:column; }
 .messages { overflow:auto; flex:1; padding:32px clamp(24px,4vw,64px); }
@@ -67,7 +70,9 @@ textarea { resize:vertical; }
 .message.user { border-bottom:1px solid var(--line); padding-bottom:26px; }
 .message-body { line-height:1.9; overflow-wrap:anywhere; font-size:14px; }
 .message-body p { white-space:pre-wrap; margin:0 0 12px; }
-.message-body h3 { font-size:16px; margin:22px 0 10px; font-weight:500; }
+.message-body :is(h2,h3,h4,h5,h6) { font-size:16px; margin:22px 0 10px; font-weight:500; }
+.message-body :is(ul,ol) { margin:0 0 12px; padding-inline-start:1.7em; }
+.message-body li { white-space:pre-wrap; }
 .message-body code,pre { font:13px/1.7 var(--mono); }
 .message-body pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:16px; background:var(--sidebar); border:1px solid var(--line); border-radius:4px; }
 .message.error .message-body { color:var(--red); }
