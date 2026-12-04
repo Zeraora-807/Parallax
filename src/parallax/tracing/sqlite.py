@@ -5,23 +5,41 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping, TextIO
+
+
+_EVENT_SELECT = """
+    SELECT event_id, sequence, timestamp, event_type, status, trace_id,
+           call_id, attempt_id, reason_code, policy_version, data_json
+    FROM events WHERE run_id = ?
+"""
+_MAX_SEQUENCE = (1 << 63) - 1
 
 
 class SQLiteEventStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._read_only = read_only
         self._lock = threading.Lock()
-        self._initialize()
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=10)
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA foreign_keys=ON")
-        return connection
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        if self._read_only:
+            uri = self.path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=10)) as connection:
+                yield connection
+        else:
+            with closing(sqlite3.connect(self.path, timeout=10)) as connection, connection:
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA foreign_keys=ON")
+                yield connection
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -53,6 +71,10 @@ class SQLiteEventStore:
                 );
                 CREATE INDEX IF NOT EXISTS events_run_sequence
                     ON events(run_id, sequence);
+                CREATE INDEX IF NOT EXISTS events_run_status_sequence
+                    ON events(run_id, status, sequence);
+                CREATE INDEX IF NOT EXISTS events_run_type_sequence
+                    ON events(run_id, event_type, sequence);
                 CREATE TRIGGER IF NOT EXISTS events_no_update
                 BEFORE UPDATE ON events BEGIN
                     SELECT RAISE(ABORT, 'events are append-only');
@@ -134,38 +156,69 @@ class SQLiteEventStore:
 
     def events(self, run_id: str) -> list[dict[str, Any]]:
         with self._connect() as connection:
-            rows = connection.execute(
-                """SELECT event_id, sequence, timestamp, event_type, status, trace_id,
-                          call_id, attempt_id, reason_code, policy_version, data_json
-                   FROM events WHERE run_id=? ORDER BY sequence""",
+            return list(self._iter_events(connection, run_id))
+
+    @staticmethod
+    def _iter_events(connection: sqlite3.Connection, run_id: str) -> Iterator[dict[str, Any]]:
+        rows = connection.execute(_EVENT_SELECT + " ORDER BY sequence", (run_id,))
+        for row in rows:
+            yield _event_from_row(run_id, row)
+
+    def query_events(
+        self,
+        run_id: str,
+        *,
+        after: int = 0,
+        through: int | None = None,
+        status: str | None = None,
+        event_type: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Read one ordered page. Pass its through value to keep later appends out."""
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        if not 0 <= after <= _MAX_SEQUENCE:
+            raise ValueError("after must be a non-negative SQLite integer")
+        if through is not None and not after <= through <= _MAX_SEQUENCE:
+            raise ValueError("through must be a SQLite integer greater than or equal to after")
+
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            boundary = connection.execute(
+                """SELECT (SELECT COALESCE(MAX(sequence), 0)
+                          FROM events WHERE events.run_id = runs.run_id)
+                   FROM runs WHERE run_id = ?""",
                 (run_id,),
-            ).fetchall()
-        return [
-            {
-                "event_id": row[0],
-                "run_id": run_id,
-                "sequence": row[1],
-                "timestamp": row[2],
-                "event": row[3],
-                "status": row[4],
-                "trace_id": row[5],
-                "call_id": row[6],
-                "attempt_id": row[7],
-                "reason_code": row[8],
-                "policy_version": row[9],
-                "data": json.loads(row[10]),
-            }
-            for row in rows
-        ]
+            ).fetchone()
+            if boundary is None:
+                raise ValueError(f"unknown run: {run_id}")
+            end = boundary[0] if through is None else min(through, boundary[0])
+            # A single integer range lets SQLite use the status/type index before ANALYZE.
+            query = _EVENT_SELECT + " AND sequence BETWEEN (? + 1) AND ?"
+            params: list[str | int] = [run_id, after, end]
+            if status is not None:
+                query += " AND status = ?"
+                params.append(status)
+            if event_type is not None:
+                query += " AND event_type = ?"
+                params.append(event_type)
+            rows = connection.execute(query + " ORDER BY sequence LIMIT ?", (*params, limit + 1))
+            page = [_event_from_row(run_id, row) for row in islice(rows, limit)]
+            next_after = page[-1]["sequence"] if next(rows, None) is not None else None
+        return {"run_id": run_id, "through": end, "next_after": next_after, "events": page}
 
     def run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
-            row = connection.execute(
-                """SELECT run_id, created_at, finished_at, status, generation_id,
-                          policy_version, config_json
-                   FROM runs WHERE run_id=?""",
-                (run_id,),
-            ).fetchone()
+            return self._read_run(connection, run_id)
+
+    @staticmethod
+    def _read_run(connection: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+        row = connection.execute(
+            """SELECT run_id, created_at, finished_at, status, generation_id,
+                      policy_version, config_json
+               FROM runs WHERE run_id=?""",
+            (run_id,),
+        ).fetchone()
         if row is None:
             return None
         return {
@@ -200,39 +253,33 @@ class SQLiteEventStore:
             for row in rows
         ]
 
+    @contextmanager
+    def snapshot(
+        self, run_id: str
+    ) -> Iterator[tuple[dict[str, Any] | None, Iterator[dict[str, Any]]]]:
+        """Keep the header and the event iterator on the same SQLite read transaction."""
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            run = self._read_run(connection, run_id)
+            yield run, self._iter_events(connection, run_id)
+
     def export_jsonl(self, run_id: str, path: Path) -> None:
-        run = self.run(run_id)
-        if run is None:
-            raise ValueError(f"unknown run: {run_id}")
-        path = path.resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            raise FileExistsError(f"trace export destination already exists: {path}")
-        created = False
-        try:
-            with path.open("x", encoding="utf-8", newline="\n") as stream:
-                created = True
-                stream.write(
-                    json.dumps(
-                        {"record_type": "run", "data": run},
-                        ensure_ascii=False,
-                        default=str,
-                    )
-                    + "\n"
-                )
-                for event in self.events(run_id):
-                    stream.write(
-                        json.dumps(
-                            {"record_type": "event", "data": event},
-                            ensure_ascii=False,
-                            default=str,
-                        )
-                        + "\n"
-                    )
-        except Exception:
-            if created:
+        with self.snapshot(run_id) as (run, events):
+            if run is None:
+                raise ValueError(f"unknown run: {run_id}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                stream = path.open("x", encoding="utf-8", newline="\n")
+            except FileExistsError as error:
+                raise FileExistsError(f"trace export destination already exists: {path}") from error
+            try:
+                with stream:
+                    _write_record(stream, "run", run)
+                    for event in events:
+                        _write_record(stream, "event", event)
+            except BaseException:
                 path.unlink(missing_ok=True)
-            raise
+                raise
 
     def unfinished_runs(self) -> Iterable[str]:
         with self._connect() as connection:
@@ -244,3 +291,25 @@ class SQLiteEventStore:
 
 def _optional_string(value: object) -> str | None:
     return str(value) if value is not None else None
+
+
+def _event_from_row(run_id: str, row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "event_id": row[0],
+        "run_id": run_id,
+        "sequence": row[1],
+        "timestamp": row[2],
+        "event": row[3],
+        "status": row[4],
+        "trace_id": row[5],
+        "call_id": row[6],
+        "attempt_id": row[7],
+        "reason_code": row[8],
+        "policy_version": row[9],
+        "data": json.loads(row[10]),
+    }
+
+
+def _write_record(stream: TextIO, kind: str, data: dict[str, Any]) -> None:
+    stream.write(json.dumps({"record_type": kind, "data": data}, ensure_ascii=False, default=str))
+    stream.write("\n")

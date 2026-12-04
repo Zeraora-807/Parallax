@@ -5,8 +5,10 @@ export async function api(path, { body, ...options } = {}) {
     headers: { "Content-Type": binary ? "application/octet-stream" : "application/json", ...options.headers },
     body: body === undefined || binary ? body : JSON.stringify(body),
   });
-  const data = await response.json().catch(() => ({ error: "服务响应异常，请检查本地服务。" }));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  let data;
+  try { data = await response.json(); }
+  catch { throw new Error(`本地服务返回了无法读取的响应（HTTP ${response.status}）。`); }
+  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
   return data;
 }
 export const $ = selector => document.querySelector(selector);
