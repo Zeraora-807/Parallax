@@ -36,6 +36,10 @@ class SQLiteEventStore:
                     policy_version TEXT NOT NULL,
                     config_json TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS runs_recent
+                    ON runs(created_at DESC, run_id DESC);
+                CREATE INDEX IF NOT EXISTS runs_unfinished
+                    ON runs(status, run_id) WHERE status='running';
                 CREATE TABLE IF NOT EXISTS events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     run_id TEXT NOT NULL,
@@ -185,7 +189,7 @@ class SQLiteEventStore:
             rows = connection.execute(
                 """SELECT run_id, created_at, finished_at, status, generation_id,
                           policy_version
-                   FROM runs ORDER BY created_at DESC LIMIT ?""",
+                   FROM runs ORDER BY created_at DESC, run_id DESC LIMIT ?""",
                 (limit,),
             ).fetchall()
         return [
