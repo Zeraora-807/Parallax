@@ -9,6 +9,7 @@ import threading
 import uuid
 import webbrowser
 from contextlib import suppress
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -273,7 +274,8 @@ def make_handler(application: WebApplication):
                 self._error(error)
 
         def _get(self):
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
             if path == "/api/state":
                 return self._json(
                     {
@@ -284,14 +286,42 @@ def make_handler(application: WebApplication):
                         "memories": application.memory.list(),
                     }
                 )
-            match = re.fullmatch(r"/api/conversations/([0-9a-f]{32})", path)
+            match = re.fullmatch(r"/api/conversations/([0-9a-f]{32})(/messages)?", path)
             if match:
-                conversation = application.store.conversation(match.group(1))
+                conversation_id, history_path = match.groups()
+                conversation = application.store.conversation(conversation_id)
                 if not conversation:
                     return self._json({"error": "not found"}, 404)
-                conversation["messages"] = application.store.messages(match.group(1))
-                conversation["attachments"] = application.store.attachments(match.group(1))
+                if history_path:
+                    cursors = parse_qs(url.query, keep_blank_values=True).get("before", [])
+                    if len(cursors) != 1 or not re.fullmatch(r"[0-9a-f]{32}", cursors[0]):
+                        raise ValueError("invalid message cursor")
+                    return self._json(
+                        application.store.message_page(conversation_id, before=cursors[0])
+                    )
+                conversation.update(application.store.message_page(conversation_id))
+                conversation["reference_titles"] = application.store.conversation_titles(
+                    conversation["reference_ids"]
+                )
+                conversation["attachments"] = application.store.attachments(conversation_id)
                 return self._json(conversation)
+            if path == "/api/conversations":
+                params = parse_qs(url.query, keep_blank_values=True)
+                query = params.get("q", [""])[0].strip()
+                if len(query) > 512:
+                    raise ValueError("搜索关键词最多 512 字")
+                before = None
+                cursors = params.get("before")
+                if cursors:
+                    updated_at, _, conversation_id = cursors[0].rpartition(",")
+                    if len(cursors) != 1 or not re.fullmatch(r"[0-9a-f]{32}", conversation_id):
+                        raise ValueError("无效的搜索翻页位置")
+                    try:
+                        datetime.fromisoformat(updated_at)
+                    except ValueError as error:
+                        raise ValueError("无效的搜索翻页位置") from error
+                    before = (updated_at, conversation_id)
+                return self._json(application.store.search_conversations(query, before=before))
             target = "index.html" if path in {"/", "/index.html"} else path.removeprefix("/")
             if target not in {
                 "index.html",

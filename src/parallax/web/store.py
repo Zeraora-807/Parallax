@@ -6,11 +6,18 @@ import json
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 
+MESSAGE_PAGE_SIZE = 200
+
+
 class WebStore:
+    _CONVERSATION_LIST_LIMIT = 200
+
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -23,15 +30,17 @@ class WebStore:
                     reference_ids_json TEXT NOT NULL, created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS conversations_updated
-                    ON conversations(updated_at DESC);
+                CREATE INDEX IF NOT EXISTS conversations_updated_order
+                    ON conversations(updated_at DESC, conversation_id DESC);
+                DROP INDEX IF EXISTS conversations_updated;
                 CREATE TABLE IF NOT EXISTS messages (
                     message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
                     role TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS messages_conversation
-                    ON messages(conversation_id, created_at);
+                CREATE INDEX IF NOT EXISTS messages_by_conversation
+                    ON messages(conversation_id);
+                DROP INDEX IF EXISTS messages_conversation;
                 CREATE TABLE IF NOT EXISTS attachments (
                     attachment_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
                     name TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL
@@ -44,11 +53,12 @@ class WebStore:
                 """
             )
 
-    def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        return db
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            yield db
 
     @staticmethod
     def _now() -> str:
@@ -85,9 +95,36 @@ class WebStore:
     def list_conversations(self) -> list[dict[str, object]]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM conversations ORDER BY updated_at DESC LIMIT 200"
+                "SELECT * FROM conversations ORDER BY updated_at DESC, conversation_id DESC LIMIT ?",
+                (self._CONVERSATION_LIST_LIMIT,),
             ).fetchall()
         return [self._conversation(row) for row in rows]
+
+    def search_conversations(
+        self, query: str, *, before: tuple[str, str] | None = None
+    ) -> dict[str, object]:
+        sql = "SELECT * FROM conversations WHERE instr(casefold(title), ?) > 0"
+        parameters = [query.casefold()]
+        if before is not None:
+            sql += " AND (updated_at, conversation_id) < (?, ?)"
+            parameters.extend(before)
+        with self._connect() as db:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            rows = db.execute(
+                sql + " ORDER BY updated_at DESC, conversation_id DESC LIMIT ?",
+                (*parameters, self._CONVERSATION_LIST_LIMIT + 1),
+            ).fetchall()
+        has_more = len(rows) > self._CONVERSATION_LIST_LIMIT
+        rows = rows[: self._CONVERSATION_LIST_LIMIT]
+        next_cursor = None
+        if has_more:
+            boundary = rows[-1]
+            next_cursor = f"{boundary['updated_at']},{boundary['conversation_id']}"
+        return {
+            "conversations": [self._conversation(row) for row in rows],
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
 
     def conversation(self, conversation_id: str) -> dict[str, object] | None:
         with self._connect() as db:
@@ -105,6 +142,18 @@ class WebStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def conversation_titles(self, conversation_ids: list[str]) -> dict[str, str]:
+        if not conversation_ids:
+            return {}
+        placeholders = ",".join("?" for _ in conversation_ids)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT conversation_id, title FROM conversations "
+                f"WHERE conversation_id IN ({placeholders})",
+                conversation_ids,
+            )
+            return {row["conversation_id"]: row["title"] for row in rows}
 
     def add_message(
         self, conversation_id: str, role: str, content: str, status: str = "done"
@@ -163,22 +212,36 @@ class WebStore:
             )
         return cursor.rowcount
 
-    def messages(self, conversation_id: str, limit: int = 200) -> list[dict[str, str]]:
+    def _message_rows(
+        self, conversation_id: str, limit: int, before: str | None = None
+    ) -> list[sqlite3.Row]:
+        query = (
+            "SELECT message_id AS id, role, content, status, created_at "
+            "FROM messages WHERE conversation_id = ?"
+        )
+        parameters = [conversation_id]
+        if before is not None:
+            query += (
+                " AND rowid < (SELECT rowid FROM messages "
+                "WHERE message_id = ? AND conversation_id = ?)"
+            )
+            parameters.extend((before, conversation_id))
         with self._connect() as db:
-            rows = db.execute(
-                "SELECT * FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT ?",
-                (conversation_id, limit),
+            return db.execute(
+                query + " ORDER BY rowid DESC LIMIT ?",
+                (*parameters, limit),
             ).fetchall()
-        return [
-            {
-                "id": row["message_id"],
-                "role": row["role"],
-                "content": row["content"],
-                "status": row["status"],
-                "created_at": row["created_at"],
-            }
-            for row in reversed(rows)
-        ]
+
+    def messages(self, conversation_id: str, limit: int = MESSAGE_PAGE_SIZE) -> list[dict[str, str]]:
+        return [dict(row) for row in reversed(self._message_rows(conversation_id, limit))]
+
+    def message_page(self, conversation_id: str, *, before: str | None = None) -> dict[str, object]:
+        rows = self._message_rows(conversation_id, MESSAGE_PAGE_SIZE + 1, before)
+        messages = [dict(row) for row in reversed(rows[:MESSAGE_PAGE_SIZE])]
+        return {
+            "messages": messages,
+            "older_messages_before": messages[0]["id"] if len(rows) > MESSAGE_PAGE_SIZE else None,
+        }
 
     def add_attachment(self, conversation_id: str, name: str, path: Path) -> str:
         attachment_id = uuid.uuid4().hex
